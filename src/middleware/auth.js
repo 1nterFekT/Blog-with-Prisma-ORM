@@ -5,7 +5,7 @@ export const authenticate = async (req, res, next) => {
     try {
         const authorization = req.headers.authorization;
 
-        if (!authorization || !authorization.startsWith("Bearer ")) {
+        if (!authorization?.startsWith("Bearer ")) {
             return res.status(401).json({
                 error: "Authentication required",
             });
@@ -28,6 +28,7 @@ export const authenticate = async (req, res, next) => {
                 email: true,
                 name: true,
                 role: true,
+                createdAt: true,
             },
         });
 
@@ -38,7 +39,6 @@ export const authenticate = async (req, res, next) => {
         }
 
         req.user = user;
-
         next();
     } catch (error) {
         if (
@@ -52,4 +52,16 @@ export const authenticate = async (req, res, next) => {
 
         next(error);
     }
+};
+
+export const authorize = (...roles) => {
+    return (req, res, next) => {
+        if (!req.user || !roles.includes(req.user.role)) {
+            return res.status(403).json({
+                error: "Access forbidden",
+            });
+        }
+
+        next();
+    };
 };

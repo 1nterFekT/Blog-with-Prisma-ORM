@@ -1,6 +1,4 @@
 export const errorHandler = (err, req, res, next) => {
-    console.error(err);
-
     if (err.code === "P2002") {
         return res.status(409).json({
             error: "Resource already exists",
@@ -20,15 +18,16 @@ export const errorHandler = (err, req, res, next) => {
         });
     }
 
-    const isProduction = process.env.NODE_ENV === "production";
+    console.error(err);
 
-    res.status(500).json({
+    const response = {
         error: "Internal server error",
-        ...err(
-            !isProduction && {
-                details: err.message,
-                stack: err.stack,
-            },
-        ),
-    });
+    };
+
+    if (process.env.NODE_ENV !== "production") {
+        response.details = err.message;
+        response.stack = err.stack;
+    }
+
+    res.status(500).json(response);
 };
