@@ -1,23 +1,37 @@
 import express from "express";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
+import { rateLimit } from "express-rate-limit";
 
 import { errorHandler } from "./middleware/errorHandler.js";
+
 import authRouter from "./routes/auth.js";
 import usersRouter from "./routes/users.js";
 import postsRouter from "./routes/posts.js";
+import adminRouter from "./routes/admin.js";
 
 const app = express();
 
 app.use(helmet());
-
 app.use(express.json({ limit: "10kb" }));
 app.use(cookieParser());
 
+const loginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: {
+        error: "Too many login attempts. Please try again later.",
+    },
+});
+
+app.use("/auth/login", loginLimiter);
 app.use("/auth", authRouter);
 
 app.use("/api/users", usersRouter);
 app.use("/api/posts", postsRouter);
+app.use("/admin", adminRouter);
 
 app.get("/", (req, res) => {
     res.json({

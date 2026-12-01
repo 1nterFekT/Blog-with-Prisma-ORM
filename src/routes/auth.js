@@ -7,6 +7,7 @@ import { validate } from "../middleware/validate.js";
 import { authenticate } from "../middleware/auth.js";
 
 import { registerSchema, loginSchema } from "../schemas/auth.schema.js";
+
 import {
     generateAccessToken,
     generateRefreshToken,
@@ -16,7 +17,6 @@ import {
 const router = Router();
 
 const REFRESH_TOKEN_TTL = 7 * 24 * 60 * 60 * 1000;
-
 const COOKIE_NAME = "refreshToken";
 
 const cookieOptions = () => ({
@@ -26,9 +26,7 @@ const cookieOptions = () => ({
     path: "/auth",
 });
 
-const hashToken = (token) => {
-    return createHash("sha256").update(token).digest("hex");
-};
+const hashToken = (token) => createHash("sha256").update(token).digest("hex");
 
 const saveRefreshToken = async (userId, token) => {
     await prisma.refreshToken.create({
@@ -62,7 +60,6 @@ const getPublicUser = (user) => ({
 router.post("/register", validate(registerSchema), async (req, res, next) => {
     try {
         const { email, name, password } = req.body;
-
         const passwordHash = await bcrypt.hash(password, 12);
 
         const user = await prisma.user.create({
@@ -97,15 +94,7 @@ router.post("/login", validate(loginSchema), async (req, res, next) => {
             where: { email },
         });
 
-        if (!user) {
-            return res.status(401).json({
-                error: "Invalid email or password",
-            });
-        }
-
-        const passwordValid = await bcrypt.compare(password, user.passwordHash);
-
-        if (!passwordValid) {
+        if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
             return res.status(401).json({
                 error: "Invalid email or password",
             });
@@ -115,7 +104,6 @@ router.post("/login", validate(loginSchema), async (req, res, next) => {
         const refreshToken = generateRefreshToken(user);
 
         await saveRefreshToken(user.id, refreshToken);
-
         setRefreshCookie(res, refreshToken);
 
         res.json({
@@ -143,9 +131,7 @@ router.post("/refresh", async (req, res, next) => {
 
         const storedToken = await prisma.refreshToken.findUnique({
             where: { tokenHash },
-            include: {
-                user: true,
-            },
+            include: { user: true },
         });
 
         if (
@@ -164,16 +150,12 @@ router.post("/refresh", async (req, res, next) => {
         const newAccessToken = generateAccessToken(storedToken.user);
         const newRefreshToken = generateRefreshToken(storedToken.user);
 
-        const newTokenHash = hashToken(newRefreshToken);
-
         const rotated = await prisma.$transaction(async (tx) => {
             const result = await tx.refreshToken.updateMany({
                 where: {
                     id: storedToken.id,
                     revokedAt: null,
-                    expiresAt: {
-                        gt: new Date(),
-                    },
+                    expiresAt: { gt: new Date() },
                 },
                 data: {
                     revokedAt: new Date(),
@@ -186,7 +168,7 @@ router.post("/refresh", async (req, res, next) => {
 
             await tx.refreshToken.create({
                 data: {
-                    tokenHash: newTokenHash,
+                    tokenHash: hashToken(newRefreshToken),
                     userId: storedToken.userId,
                     expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL),
                 },
@@ -205,13 +187,13 @@ router.post("/refresh", async (req, res, next) => {
 
         setRefreshCookie(res, newRefreshToken);
 
-        res.json({
+        return res.json({
             accessToken: newAccessToken,
         });
     } catch (error) {
         if (
             error.name === "JsonWebTokenError" ||
-            error.name === "tokenExpiredError"
+            error.name === "TokenExpiredError"
         ) {
             clearRefreshCookie(res);
 
@@ -219,9 +201,9 @@ router.post("/refresh", async (req, res, next) => {
                 error: "Invalid or expired refresh token",
             });
         }
-    }
 
-    next(error);
+        next(error);
+    }
 });
 
 router.post("/logout", async (req, res, next) => {
@@ -241,14 +223,13 @@ router.post("/logout", async (req, res, next) => {
         }
 
         clearRefreshCookie(res);
-
         res.status(204).send();
     } catch (error) {
         next(error);
     }
 });
 
-router.get("/me", authenticate, async (req, res) => {
+router.get("/me", authenticate, (req, res) => {
     res.json({
         user: req.user,
     });

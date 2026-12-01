@@ -1,10 +1,52 @@
 import { Router } from "express";
 
 import { prisma } from "../config/index.js";
+import { authenticate } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import { createPostSchema, updatePostSchema } from "../schemas/posts.schema.js";
 
 const router = Router();
+
+router.use(authenticate);
+
+const checkPostOwnership = async (req, res, next) => {
+    try {
+        const id = Number(req.params.id);
+
+        if (!Number.isInteger(id) || id <= 0) {
+            return res.status(400).json({
+                error: "Invalid post ID",
+            });
+        }
+
+        const post = await prisma.post.findUnique({
+            where: { id },
+            select: {
+                id: true,
+                authorId: true,
+            },
+        });
+
+        if (!post) {
+            return res.status(404).json({
+                error: "Post not found",
+            });
+        }
+
+        const isPrivileged = ["ADMIN", "MODERATOR"].includes(req.user.role);
+
+        if (!isPrivileged && post.authorId !== req.user.id) {
+            return res.status(403).json({
+                error: "You cannot modify this post",
+            });
+        }
+
+        req.post = post;
+        next();
+    } catch (error) {
+        next(error);
+    }
+};
 
 router.get("/", async (req, res, next) => {
     try {
@@ -12,12 +54,11 @@ router.get("/", async (req, res, next) => {
         const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 10));
 
         const { search, published, authorId } = req.query;
-
         const where = {};
 
         if (search) {
             where.title = {
-                contains: search,
+                contains: String(search),
             };
         }
 
@@ -48,11 +89,14 @@ router.get("/", async (req, res, next) => {
                 where,
                 skip: (page - 1) * limit,
                 take: limit,
-                orderBy: {
-                    createdAt: "desc",
-                },
+                orderBy: { createdAt: "desc" },
                 include: {
-                    author: true,
+                    author: {
+                        select: {
+                            id: true,
+                            name: true,
+                        },
+                    },
                     tags: true,
                 },
             }),
@@ -86,7 +130,12 @@ router.get("/:id", async (req, res, next) => {
         const post = await prisma.post.findUnique({
             where: { id },
             include: {
-                author: true,
+                author: {
+                    select: {
+                        id: true,
+                        name: true,
+                    },
+                },
                 tags: true,
             },
         });
@@ -105,7 +154,7 @@ router.get("/:id", async (req, res, next) => {
 
 router.post("/", validate(createPostSchema), async (req, res, next) => {
     try {
-        const { title, content, published, authorId, tags = [] } = req.body;
+        const { title, content, published, tags = [] } = req.body;
 
         const post = await prisma.post.create({
             data: {
@@ -113,9 +162,7 @@ router.post("/", validate(createPostSchema), async (req, res, next) => {
                 content,
                 published,
                 author: {
-                    connect: {
-                        id: authorId,
-                    },
+                    connect: { id: req.user.id },
                 },
                 tags: {
                     connectOrCreate: tags.map((name) => ({
@@ -125,7 +172,12 @@ router.post("/", validate(createPostSchema), async (req, res, next) => {
                 },
             },
             include: {
-                author: true,
+                author: {
+                    select: {
+                        id: true,
+                        name: true,
+                    },
+                },
                 tags: true,
             },
         });
@@ -136,63 +188,49 @@ router.post("/", validate(createPostSchema), async (req, res, next) => {
     }
 });
 
-router.patch("/:id", validate(updatePostSchema), async (req, res, next) => {
-    try {
-        const id = Number(req.params.id);
+router.patch(
+    "/:id",
+    checkPostOwnership,
+    validate(updatePostSchema),
+    async (req, res, next) => {
+        try {
+            const { tags, ...data } = req.body;
 
-        if (!Number.isInteger(id) || id <= 0) {
-            return res.status(400).json({
-                error: "Invalid post ID",
-            });
-        }
+            if (tags !== undefined) {
+                data.tags = {
+                    set: [],
+                    connectOrCreate: tags.map((name) => ({
+                        where: { name },
+                        create: { name },
+                    })),
+                };
+            }
 
-        const { authorId, tags, ...data } = req.body;
-
-        if (authorId !== undefined) {
-            data.author = {
-                connect: {
-                    id: authorId,
+            const post = await prisma.post.update({
+                where: { id: req.post.id },
+                data,
+                include: {
+                    author: {
+                        select: {
+                            id: true,
+                            name: true,
+                        },
+                    },
+                    tags: true,
                 },
-            };
-        }
-
-        if (tags !== undefined) {
-            data.tags = {
-                set: [],
-                connectOrCreate: tags.map((name) => ({
-                    where: { name },
-                    create: { name },
-                })),
-            };
-        }
-
-        const post = await prisma.post.update({
-            where: { id },
-            data,
-            include: {
-                author: true,
-                tags: true,
-            },
-        });
-
-        res.json(post);
-    } catch (error) {
-        next(error);
-    }
-});
-
-router.delete("/:id", async (req, res, next) => {
-    try {
-        const id = Number(req.params.id);
-
-        if (!Number.isInteger(id) || id <= 0) {
-            return res.status(400).json({
-                error: "Invalid post ID",
             });
-        }
 
+            res.json(post);
+        } catch (error) {
+            next(error);
+        }
+    },
+);
+
+router.delete("/:id", checkPostOwnership, async (req, res, next) => {
+    try {
         await prisma.post.delete({
-            where: { id },
+            where: { id: req.post.id },
         });
 
         res.status(204).send();
